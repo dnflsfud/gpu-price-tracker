@@ -1,0 +1,7 @@
+streamlit
+duckdb
+pandas
+requests
+beautifulsoup4
+plotly
+lxml
