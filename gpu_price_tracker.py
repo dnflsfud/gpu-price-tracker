@@ -40,9 +40,20 @@ VAST_OFFERS_URL = "https://console.vast.ai/api/v0/bundles/"  # POST
 # Streamlit Cloud: use /tmp for writable storage (ephemeral)
 # Local: use current directory
 import tempfile
+import subprocess
+from pathlib import Path
+
 _default_db = os.path.join(tempfile.gettempdir(), "gpu_prices.duckdb") if os.getenv("STREAMLIT_CLOUD") else "gpu_prices.duckdb"
 DB_PATH = os.getenv("GPU_TRACKER_DB", _default_db)
 DEFAULT_TIMEOUT = 25
+
+# GitHub CSV storage for persistent data
+SCRIPT_DIR = Path(__file__).parent
+DATA_DIR = SCRIPT_DIR / "data"
+RENTAL_CSV = DATA_DIR / "rental_prices.csv"
+PURCHASE_CSV = DATA_DIR / "purchase_prices.csv"
+GITHUB_REPO_URL = "https://github.com/dnflsfud/gpu-price-tracker.git"
+GITHUB_RAW_BASE = "https://raw.githubusercontent.com/dnflsfud/gpu-price-tracker/main/data"
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -372,6 +383,199 @@ def load_purchase_prices(gpu_model: str, lookback_hours: int = 24 * 365) -> pd.D
     """
     return con.execute(q, [gpu_model]).df()
 
+# -------------------------
+# CSV-based persistent storage (GitHub)
+# -------------------------
+def ensure_data_dir():
+    """Ensure data directory exists."""
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+def append_rental_to_csv(rows: List[Dict[str, Any]]) -> int:
+    """Append rental price rows to CSV file."""
+    if not rows:
+        return 0
+    ensure_data_dir()
+    df = pd.DataFrame(rows)
+    cols = ["ts_utc", "source", "market", "gpu_model", "metric", "unit", "price_usd", "vram_gb", "region", "extra_json"]
+    for c in cols:
+        if c not in df.columns:
+            df[c] = None
+    df = df[cols]
+
+    # Append to CSV (create with header if not exists)
+    file_exists = RENTAL_CSV.exists()
+    df.to_csv(RENTAL_CSV, mode='a', header=not file_exists, index=False)
+    return len(df)
+
+def append_purchase_to_csv(rows: List[Dict[str, Any]]) -> int:
+    """Append purchase price rows to CSV file."""
+    if not rows:
+        return 0
+    ensure_data_dir()
+    df = pd.DataFrame(rows)
+    cols = ["ts_utc", "source", "gpu_model", "price_usd", "currency", "notes"]
+    for c in cols:
+        if c not in df.columns:
+            df[c] = None
+    df = df[cols]
+
+    file_exists = PURCHASE_CSV.exists()
+    df.to_csv(PURCHASE_CSV, mode='a', header=not file_exists, index=False)
+    return len(df)
+
+def load_rental_from_csv(gpu_model: Optional[str] = None, lookback_hours: int = 24 * 365) -> pd.DataFrame:
+    """Load rental prices from CSV (local or GitHub)."""
+    df = pd.DataFrame()
+
+    # Try local file first
+    if RENTAL_CSV.exists():
+        try:
+            df = pd.read_csv(RENTAL_CSV)
+        except Exception:
+            pass
+
+    # If on Streamlit Cloud or local file empty, try GitHub
+    if df.empty and os.getenv("STREAMLIT_CLOUD"):
+        try:
+            url = f"{GITHUB_RAW_BASE}/rental_prices.csv"
+            df = pd.read_csv(url)
+        except Exception:
+            pass
+
+    if df.empty:
+        return df
+
+    # Convert and filter
+    df["ts_utc"] = pd.to_datetime(df["ts_utc"], errors='coerce')
+    cutoff = pd.Timestamp.now(tz='UTC') - pd.Timedelta(hours=lookback_hours)
+    df = df[df["ts_utc"] >= cutoff]
+
+    if gpu_model:
+        df = df[df["gpu_model"] == gpu_model]
+
+    return df.sort_values("ts_utc")
+
+def load_purchase_from_csv(gpu_model: Optional[str] = None, lookback_hours: int = 24 * 365) -> pd.DataFrame:
+    """Load purchase prices from CSV (local or GitHub)."""
+    df = pd.DataFrame()
+
+    if PURCHASE_CSV.exists():
+        try:
+            df = pd.read_csv(PURCHASE_CSV)
+        except Exception:
+            pass
+
+    if df.empty and os.getenv("STREAMLIT_CLOUD"):
+        try:
+            url = f"{GITHUB_RAW_BASE}/purchase_prices.csv"
+            df = pd.read_csv(url)
+        except Exception:
+            pass
+
+    if df.empty:
+        return df
+
+    df["ts_utc"] = pd.to_datetime(df["ts_utc"], errors='coerce')
+    cutoff = pd.Timestamp.now(tz='UTC') - pd.Timedelta(hours=lookback_hours)
+    df = df[df["ts_utc"] >= cutoff]
+
+    if gpu_model:
+        df = df[df["gpu_model"] == gpu_model]
+
+    return df.sort_values("ts_utc")
+
+def push_to_github(commit_msg: str = "Update price data") -> Tuple[bool, str]:
+    """Push data folder to GitHub."""
+    try:
+        os.chdir(SCRIPT_DIR)
+
+        # Check if git repo exists
+        if not (SCRIPT_DIR / ".git").exists():
+            return False, "Not a git repository"
+
+        # Add data folder
+        subprocess.run(["git", "add", "data/"], check=True, capture_output=True)
+
+        # Check if there are changes to commit
+        result = subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True)
+        if not result.stdout.strip():
+            return True, "No changes to commit"
+
+        # Commit
+        subprocess.run(
+            ["git", "commit", "-m", commit_msg],
+            check=True,
+            capture_output=True
+        )
+
+        # Push
+        subprocess.run(["git", "push"], check=True, capture_output=True)
+
+        return True, "Successfully pushed to GitHub"
+    except subprocess.CalledProcessError as e:
+        return False, f"Git error: {e.stderr.decode() if e.stderr else str(e)}"
+    except Exception as e:
+        return False, f"Error: {str(e)}"
+
+def load_combined_rental_data(gpu_model: str, markets: List[str], lookback_hours: int = 168) -> pd.DataFrame:
+    """Load rental data from both DuckDB and CSV, deduplicated."""
+    dfs = []
+
+    # Load from DuckDB (local session data)
+    try:
+        df_db = load_ticks(gpu_model, markets, lookback_hours)
+        if not df_db.empty:
+            dfs.append(df_db)
+    except Exception:
+        pass
+
+    # Load from CSV (persistent historical data)
+    try:
+        df_csv = load_rental_from_csv(gpu_model, lookback_hours)
+        if not df_csv.empty:
+            if markets:
+                df_csv = df_csv[df_csv["market"].isin(markets)]
+            dfs.append(df_csv)
+    except Exception:
+        pass
+
+    if not dfs:
+        return pd.DataFrame()
+
+    # Combine and deduplicate
+    combined = pd.concat(dfs, ignore_index=True)
+    combined["ts_utc"] = pd.to_datetime(combined["ts_utc"], errors='coerce')
+
+    # Remove duplicates based on timestamp, market, metric
+    combined = combined.drop_duplicates(subset=["ts_utc", "market", "metric", "gpu_model"], keep="last")
+    return combined.sort_values("ts_utc")
+
+def load_combined_purchase_data(gpu_model: str, lookback_hours: int = 24 * 365) -> pd.DataFrame:
+    """Load purchase data from both DuckDB and CSV, deduplicated."""
+    dfs = []
+
+    try:
+        df_db = load_purchase_prices(gpu_model, lookback_hours)
+        if not df_db.empty:
+            dfs.append(df_db)
+    except Exception:
+        pass
+
+    try:
+        df_csv = load_purchase_from_csv(gpu_model, lookback_hours)
+        if not df_csv.empty:
+            dfs.append(df_csv)
+    except Exception:
+        pass
+
+    if not dfs:
+        return pd.DataFrame()
+
+    combined = pd.concat(dfs, ignore_index=True)
+    combined["ts_utc"] = pd.to_datetime(combined["ts_utc"], errors='coerce')
+    combined = combined.drop_duplicates(subset=["ts_utc", "source", "gpu_model"], keep="last")
+    return combined.sort_values("ts_utc")
+
 def load_purchase_sources() -> List[Dict[str, Any]]:
     try:
         if PURCHASE_SOURCES_PATH and os.path.exists(PURCHASE_SOURCES_PATH):
@@ -587,7 +791,7 @@ def update_rental_sources() -> Tuple[int, List[str]]:
         messages.append(f"Extra rental sources: +{len(rows)} rows")
     return inserted, messages
 
-def update_purchase_sources() -> Tuple[int, List[str]]:
+def update_purchase_sources(push_github: bool = False) -> Tuple[int, List[str]]:
     sources = load_purchase_sources()
     messages: List[str] = []
     rows: List[Dict[str, Any]] = []
@@ -602,6 +806,19 @@ def update_purchase_sources() -> Tuple[int, List[str]]:
     inserted = insert_purchase_rows(rows) if rows else 0
     if rows:
         messages.append(f"Purchase sources: +{len(rows)} rows")
+
+        # Save to CSV
+        csv_count = append_purchase_to_csv(rows)
+        messages.append(f"CSV: +{csv_count} purchase rows saved")
+
+        # Push to GitHub if requested
+        if push_github:
+            success, git_msg = push_to_github(f"Update purchase prices: {now_utc().strftime('%Y-%m-%d %H:%M')}")
+            if success:
+                messages.append(f"GitHub: {git_msg}")
+            else:
+                messages.append(f"GitHub push failed: {git_msg}")
+
     return inserted, messages
 
 def convert_to_hour(unit: str, price: float) -> Optional[float]:
@@ -1127,13 +1344,15 @@ def fetch_vast_market_median(api_key: str, sku: str, limit: int = 120) -> Tuple[
 # -------------------------
 # Collector orchestration
 # -------------------------
-def update_all_sources(vast_api_key: Optional[str] = None) -> Tuple[int, List[str]]:
+def update_all_sources(vast_api_key: Optional[str] = None, push_github: bool = False) -> Tuple[int, List[str]]:
     """
     Fetch from RunPod pods + serverless + optional Vast.
+    Saves to both DuckDB and CSV for persistence.
     Never raises; returns (inserted_rows, messages).
     """
     messages: List[str] = []
     total_rows = 0
+    all_rental_rows: List[Dict[str, Any]] = []
 
     # RunPod Pods
     rows, errs = fetch_runpod_pods_prices()
@@ -1141,6 +1360,7 @@ def update_all_sources(vast_api_key: Optional[str] = None) -> Tuple[int, List[st
         messages.extend(errs)
     if rows:
         total_rows += insert_ticks(rows)
+        all_rental_rows.extend(rows)
         messages.append(f"RunPod Pods: +{len(rows)} rows")
 
     # RunPod Serverless
@@ -1149,6 +1369,7 @@ def update_all_sources(vast_api_key: Optional[str] = None) -> Tuple[int, List[st
         messages.extend(errs)
     if rows:
         total_rows += insert_ticks(rows)
+        all_rental_rows.extend(rows)
         messages.append(f"RunPod Serverless: +{len(rows)} rows")
 
     # Extra rental sources (e.g., Genesis, Nebius, RunPod model pages)
@@ -1159,15 +1380,27 @@ def update_all_sources(vast_api_key: Optional[str] = None) -> Tuple[int, List[st
 
     # Vast (optional)
     if vast_api_key:
-        # Vast realistically yields GPU offers (H200/B200) most often.
-        # We query all SKUs anyway (if no results, it just logs).
         for sku in SUPPORTED_SKUS:
             rows, errs = fetch_vast_market_median(vast_api_key, sku=sku)
             if errs:
                 messages.extend([f"Vast({sku}): {e}" for e in errs])
             if rows:
                 total_rows += insert_ticks(rows)
+                all_rental_rows.extend(rows)
                 messages.append(f"Vast({sku}): +{len(rows)} rows (incl. median + offers)")
+
+    # Save to CSV for persistent storage
+    if all_rental_rows:
+        csv_count = append_rental_to_csv(all_rental_rows)
+        messages.append(f"CSV: +{csv_count} rental rows saved")
+
+    # Push to GitHub if requested
+    if push_github and all_rental_rows:
+        success, git_msg = push_to_github(f"Update rental prices: {now_utc().strftime('%Y-%m-%d %H:%M')}")
+        if success:
+            messages.append(f"GitHub: {git_msg}")
+        else:
+            messages.append(f"GitHub push failed: {git_msg}")
 
     return total_rows, messages
 
@@ -1252,8 +1485,10 @@ def run_dashboard():
             ).strip() or None
 
         st.divider()
+        auto_push = st.checkbox("Auto-push to GitHub", value=True, help="Automatically push data to GitHub after fetching")
+
         if st.button("🔄 Update now (fetch + store)"):
-            inserted, msgs = update_all_sources(vast_api_key=vast_api_key)
+            inserted, msgs = update_all_sources(vast_api_key=vast_api_key, push_github=auto_push)
             for m in msgs:
                 st.info(m)
             st.success(f"Inserted {inserted} rows into {DB_PATH}")
@@ -1261,7 +1496,7 @@ def run_dashboard():
 
         st.subheader("Purchase price (optional)")
         if st.button("🔎 Fetch purchase prices (auto sources)"):
-            inserted, msgs = update_purchase_sources()
+            inserted, msgs = update_purchase_sources(push_github=auto_push)
             for m in msgs:
                 st.info(m)
             st.success(f"Inserted {inserted} purchase rows")
@@ -1351,9 +1586,9 @@ def run_dashboard():
         st.caption(f"Updated: {ts} | Source: {src}{extra}")
 
     # Time series
-    st.subheader("Time series")
+    st.subheader("Time series (persistent data from GitHub)")
     markets = show_markets if show_markets else ["pods", "serverless", "vast"]
-    df = load_ticks(gpu_model=sku, markets=markets, lookback_hours=lookback)
+    df = load_combined_rental_data(gpu_model=sku, markets=markets, lookback_hours=lookback)
     df = compute_normalized_hourly(df)
 
     if df.empty or df["price_per_hour_unit"].dropna().empty:
@@ -1370,8 +1605,8 @@ def run_dashboard():
     fig.update_layout(yaxis_title=ytitle)
     st.plotly_chart(fig, use_container_width=True)
 
-    st.subheader("Purchase price history (manual)")
-    pp_hist = load_purchase_prices(sku)
+    st.subheader("Purchase price history (persistent)")
+    pp_hist = load_combined_purchase_data(sku)
     if pp_hist.empty:
         st.info("No purchase price history yet.")
     else:
@@ -1443,10 +1678,10 @@ def run_dashboard():
 # -------------------------
 # Collector mode (optional)
 # -------------------------
-def run_collector(interval_sec: int, vast_api_key: Optional[str]):
-    print(f"[collector] DB={DB_PATH} interval={interval_sec}s vast={'on' if vast_api_key else 'off'}")
+def run_collector(interval_sec: int, vast_api_key: Optional[str], push_github: bool = True):
+    print(f"[collector] DB={DB_PATH} interval={interval_sec}s vast={'on' if vast_api_key else 'off'} github={'on' if push_github else 'off'}")
     while True:
-        inserted, msgs = update_all_sources(vast_api_key=vast_api_key)
+        inserted, msgs = update_all_sources(vast_api_key=vast_api_key, push_github=push_github)
         ts = now_utc().isoformat()
         print(f"[{ts}] inserted={inserted}")
         for m in msgs:
@@ -1610,6 +1845,7 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
     p.add_argument("--collector", action="store_true", help="Run in collector mode (periodically fetch & store)")
     p.add_argument("--interval-sec", type=int, default=900, help="Collector interval seconds (default 900=15min)")
     p.add_argument("--vast-api-key", type=str, default="", help="Vast API key (or set env VAST_API_KEY)")
+    p.add_argument("--no-github", action="store_true", help="Disable GitHub auto-push in collector mode")
     p.add_argument("--report", action="store_true", help="Generate combined HTML report (rental + purchase)")
     p.add_argument("--report-all", action="store_true", help="Generate combined HTML report for all SKUs")
     p.add_argument("--report-sku", type=str, default="H200", help="SKU for report (default H200)")
@@ -1638,7 +1874,7 @@ def main():
         return
 
     if args.collector:
-        run_collector(interval_sec=args.interval_sec, vast_api_key=vast_key)
+        run_collector(interval_sec=args.interval_sec, vast_api_key=vast_key, push_github=not args.no_github)
         return
 
     run_dashboard()
