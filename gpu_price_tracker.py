@@ -52,6 +52,7 @@ SCRIPT_DIR = Path(__file__).parent
 DATA_DIR = SCRIPT_DIR / "data"
 RENTAL_CSV = DATA_DIR / "rental_prices.csv"
 PURCHASE_CSV = DATA_DIR / "purchase_prices.csv"
+HISTORICAL_CSV = DATA_DIR / "historical_prices.csv"
 GITHUB_REPO_URL = "https://github.com/dnflsfud/gpu-price-tracker.git"
 GITHUB_RAW_BASE = "https://raw.githubusercontent.com/dnflsfud/gpu-price-tracker/main/data"
 
@@ -423,27 +424,45 @@ def append_purchase_to_csv(rows: List[Dict[str, Any]]) -> int:
     df.to_csv(PURCHASE_CSV, mode='a', header=not file_exists, index=False)
     return len(df)
 
-def load_rental_from_csv(gpu_model: Optional[str] = None, lookback_hours: int = 24 * 365) -> pd.DataFrame:
-    """Load rental prices from CSV (local or GitHub)."""
-    df = pd.DataFrame()
+def load_rental_from_csv(gpu_model: Optional[str] = None, lookback_hours: int = 24 * 365, include_historical: bool = True) -> pd.DataFrame:
+    """Load rental prices from CSV (local or GitHub), including historical research data."""
+    dfs = []
 
-    # Try local file first
+    # Load historical data first (research-based estimates)
+    if include_historical:
+        if HISTORICAL_CSV.exists():
+            try:
+                df_hist = pd.read_csv(HISTORICAL_CSV)
+                dfs.append(df_hist)
+            except Exception:
+                pass
+        elif os.getenv("STREAMLIT_CLOUD"):
+            try:
+                url = f"{GITHUB_RAW_BASE}/historical_prices.csv"
+                df_hist = pd.read_csv(url)
+                dfs.append(df_hist)
+            except Exception:
+                pass
+
+    # Load collected rental data
     if RENTAL_CSV.exists():
         try:
-            df = pd.read_csv(RENTAL_CSV)
+            df_rental = pd.read_csv(RENTAL_CSV)
+            dfs.append(df_rental)
         except Exception:
             pass
-
-    # If on Streamlit Cloud or local file empty, try GitHub
-    if df.empty and os.getenv("STREAMLIT_CLOUD"):
+    elif os.getenv("STREAMLIT_CLOUD"):
         try:
             url = f"{GITHUB_RAW_BASE}/rental_prices.csv"
-            df = pd.read_csv(url)
+            df_rental = pd.read_csv(url)
+            dfs.append(df_rental)
         except Exception:
             pass
 
-    if df.empty:
-        return df
+    if not dfs:
+        return pd.DataFrame()
+
+    df = pd.concat(dfs, ignore_index=True)
 
     # Convert and filter
     df["ts_utc"] = pd.to_datetime(df["ts_utc"], errors='coerce')
