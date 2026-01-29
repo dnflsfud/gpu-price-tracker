@@ -1,0 +1,48 @@
+{
+  "sources": [
+    {
+      "name": "Genesis Cloud - B200 on-demand",
+      "sku": "B200",
+      "url": "https://www.genesiscloud.com/products/nvidia-hgx-b200",
+      "market": "genesis",
+      "metric": "on_demand",
+      "unit": "usd_per_hour",
+      "strategy": "first",
+      "price_regex": "\\$\\s*[^0-9]*([0-9]+(?:\\.[0-9]+)?)\\s*/\\s*h\\s*On-demand",
+      "regex_flags": "i"
+    },
+    {
+      "name": "RunPod - B200 secure",
+      "sku": "B200",
+      "url": "https://www.runpod.io/gpu-models/b200",
+      "market": "runpod_model",
+      "metric": "secure",
+      "unit": "usd_per_hour",
+      "strategy": "first",
+      "price_regex": "Secure Cloud\\s*\\$\\s*([0-9]+(?:\\.[0-9]+)?)\\s*/\\s*hr",
+      "regex_flags": "i"
+    },
+    {
+      "name": "RunPod - B200 community",
+      "sku": "B200",
+      "url": "https://www.runpod.io/gpu-models/b200",
+      "market": "runpod_model",
+      "metric": "community",
+      "unit": "usd_per_hour",
+      "strategy": "first",
+      "price_regex": "Community Cloud\\s*\\$\\s*([0-9]+(?:\\.[0-9]+)?)\\s*/\\s*hr",
+      "regex_flags": "i"
+    },
+    {
+      "name": "Nebius - HGX B200",
+      "sku": "B200",
+      "url": "https://nebius.com/prices",
+      "market": "nebius",
+      "metric": "on_demand",
+      "unit": "usd_per_hour",
+      "strategy": "first",
+      "price_regex": "NVIDIA HGX B200.*?\\$\\s*([0-9]+(?:\\.[0-9]+)?)",
+      "regex_flags": "is"
+    }
+  ]
+}

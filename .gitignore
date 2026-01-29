@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Virtual environments
+venv/
+env/
+.venv/
+
+# Local database (ephemeral)
+*.duckdb
+*.duckdb.wal
+
+# Generated reports (local only)
+gpu_report*.html
+gpu_price_report.html
+gpu_purchase_report.html
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Keep data folder but ignore local-only files
+# data/ folder is tracked for CSV persistence

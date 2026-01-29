@@ -1,0 +1,51 @@
+{
+  "sources": [
+    {
+      "name": "CDW - NVIDIA H200 NVL (Cisco)",
+      "sku": "H200",
+      "url": "https://www.cdw.com/product/nvidia-h200-nvl-gpu-computing-processor-h200-nvl-141-gb/9035064",
+      "strategy": "min",
+      "currency": "USD"
+    },
+    {
+      "name": "CDW - HPE H200 NVL accelerator",
+      "sku": "H200",
+      "url": "https://www.cdw.com/product/hpe-h200-nvl-141gb-pcie-accelerator/8299396",
+      "strategy": "min",
+      "currency": "USD"
+    },
+    {
+      "name": "CDW - PNY H200 NVL data center GPU",
+      "sku": "H200",
+      "url": "https://www.cdw.com/product/pny-h200-nvl-data-center-gpu/8418524",
+      "strategy": "min",
+      "currency": "USD"
+    },
+    {
+      "name": "BLT - NVIDIA DGX B200 (8x 180GB) system",
+      "sku": "B200",
+      "url": "https://www.shopblt.com/item/nvidia-dgx-dgxb-g1440p2ini36-b200-8x-180gb/dvd6_dgxbg1440p2ini36.html",
+      "alt_url": "https://r.jina.ai/http://www.shopblt.com/item/nvidia-dgx-dgxb-g1440p2ini36-b200-8x-180gb/dvd6_dgxbg1440p2ini36.html",
+      "strategy": "first",
+      "currency": "USD",
+      "price_regex": "Your Price:.*?\\$\\s*([0-9,]+(?:\\.[0-9]+)?)",
+      "regex_flags": "is",
+      "price_scope": "system",
+      "gpu_count": 8,
+      "notes": "DGX B200 system price; includes bundled support term."
+    },
+    {
+      "name": "BLT - NVIDIA DGX GB200 NVL72 rack",
+      "sku": "GB200_NVL72",
+      "url": "https://www.shopblt.com/item/0072fp2edi48-4yr-cx7-dgx-dgxg-edu-gb200/dvd6_dgxg0072fp2edi48.html",
+      "alt_url": "https://r.jina.ai/http://www.shopblt.com/item/0072fp2edi48-4yr-cx7-dgx-dgxg-edu-gb200/dvd6_dgxg0072fp2edi48.html",
+      "strategy": "first",
+      "currency": "USD",
+      "price_regex": "Your Price:.*?\\$\\s*([0-9,]+(?:\\.[0-9]+)?)",
+      "regex_flags": "is",
+      "price_scope": "rack",
+      "gpu_count": 72,
+      "notes": "Rack-scale system price; per-GPU normalized for charting."
+    }
+  ]
+}
