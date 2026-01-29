@@ -53,6 +53,7 @@ DATA_DIR = SCRIPT_DIR / "data"
 RENTAL_CSV = DATA_DIR / "rental_prices.csv"
 PURCHASE_CSV = DATA_DIR / "purchase_prices.csv"
 HISTORICAL_CSV = DATA_DIR / "historical_prices.csv"
+HISTORICAL_PURCHASE_CSV = DATA_DIR / "historical_purchase_prices.csv"
 GITHUB_REPO_URL = "https://github.com/dnflsfud/gpu-price-tracker.git"
 GITHUB_RAW_BASE = "https://raw.githubusercontent.com/dnflsfud/gpu-price-tracker/main/data"
 
@@ -474,25 +475,45 @@ def load_rental_from_csv(gpu_model: Optional[str] = None, lookback_hours: int = 
 
     return df.sort_values("ts_utc")
 
-def load_purchase_from_csv(gpu_model: Optional[str] = None, lookback_hours: int = 24 * 365) -> pd.DataFrame:
-    """Load purchase prices from CSV (local or GitHub)."""
-    df = pd.DataFrame()
+def load_purchase_from_csv(gpu_model: Optional[str] = None, lookback_hours: int = 24 * 365, include_historical: bool = True) -> pd.DataFrame:
+    """Load purchase prices from CSV (local or GitHub), including historical research data."""
+    dfs = []
 
+    # Load historical purchase data first (research-based estimates)
+    if include_historical:
+        if HISTORICAL_PURCHASE_CSV.exists():
+            try:
+                df_hist = pd.read_csv(HISTORICAL_PURCHASE_CSV)
+                dfs.append(df_hist)
+            except Exception:
+                pass
+        elif os.getenv("STREAMLIT_CLOUD"):
+            try:
+                url = f"{GITHUB_RAW_BASE}/historical_purchase_prices.csv"
+                df_hist = pd.read_csv(url)
+                dfs.append(df_hist)
+            except Exception:
+                pass
+
+    # Load collected purchase data
     if PURCHASE_CSV.exists():
         try:
-            df = pd.read_csv(PURCHASE_CSV)
+            df_purchase = pd.read_csv(PURCHASE_CSV)
+            dfs.append(df_purchase)
         except Exception:
             pass
-
-    if df.empty and os.getenv("STREAMLIT_CLOUD"):
+    elif os.getenv("STREAMLIT_CLOUD"):
         try:
             url = f"{GITHUB_RAW_BASE}/purchase_prices.csv"
-            df = pd.read_csv(url)
+            df_purchase = pd.read_csv(url)
+            dfs.append(df_purchase)
         except Exception:
             pass
 
-    if df.empty:
-        return df
+    if not dfs:
+        return pd.DataFrame()
+
+    df = pd.concat(dfs, ignore_index=True)
 
     df["ts_utc"] = pd.to_datetime(df["ts_utc"], errors='coerce')
     cutoff = pd.Timestamp.now(tz='UTC') - pd.Timedelta(hours=lookback_hours)
